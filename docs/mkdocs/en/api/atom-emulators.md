@@ -5,193 +5,97 @@ title: "Neutral-atom emulator"
 # Neutral-atom emulator
 
 
-The neutral-atom pulse emulator follows the standard
-[`Simulator`][fatqat.simulator.Simulator] workflow. Pass a
-[`Program`][fatqat.Program] to `run()`, then call `job.result()` on the
-eager [`Job`][fatqat.Job] to get a [`Result`][fatqat.Result]. It is a
-pulse-resolved physical emulator rather than a mode of
-[`AtomArraySimulator`][fatqat.simulator.AtomArraySimulator].
+[`Atom2LevelEmulator`][fatqat.emulator.Atom2LevelEmulator] models atoms at fixed
+positions with a ground level and a Rydberg level. Use it to study how a laser
+pulse drives the whole array and how the distance between atoms changes their
+interactions.
 
-Use [`Atom2LevelEmulator`][fatqat.emulator.Atom2LevelEmulator] for directly authored
-global controls in the physical `|g>, |r>` model. See
-[Choose and run a neutral-atom workflow](../guide/neutral-atom-emulation.md)
-for a complete executable example.
+<a id="two-level-atom-emulator"></a>
 
-## Arrangements and program resources
+## Configure the model and arrangement { #arrangements-and-program-resources }
 
+The model defines the energy levels, controls, and interaction law. The
+arrangement defines where the atoms sit. Load `atom2level.reference` with
+[`load_model_document()`][fatqat.emulator.load_model_document] and pass the
+decoded model document to
+[`Atom2LevelModel.from_document()`][fatqat.emulator.Atom2LevelModel.from_document].
 
-The backend requires a regular
-[`AtomArrangement`][fatqat.emulator.AtomArrangement]. Coordinates are row-major,
-`(column * spacing, row * spacing, 0)`, and the atom model interprets
-spacing in micrometres. A program must declare exactly one dimension-two
-quantum resource per site; declaration order binds resources to coordinates.
-The arrangement describes fixed geometry; it does not track atom loading or
-loss.
-`arrangement.num_sites` and `len(arrangement)` both return the site count,
-which must exactly match the number of quantum resources declared by a pulse
-program.
-At the gate level, [`AtomArraySimulator`][fatqat.simulator.AtomArraySimulator]
-instead derives its site count from each [`Program`][fatqat.Program] and needs
-no separate capacity setting.
+Use [`AtomArrangement.chain()`][fatqat.emulator.AtomArrangement.chain] or
+[`rectangular()`][fatqat.emulator.AtomArrangement.rectangular] for regular
+layouts. Use
+[`from_coordinates()`][fatqat.emulator.AtomArrangement.from_coordinates] for
+explicit 2D or 3D sites and [`combine()`][fatqat.emulator.AtomArrangement.combine]
+to join labeled layouts. Coordinates are in micrometres, and their order defines
+the site indices.
 
-## Run configuration and results
+Declare one qubit per site in the program. The default binding uses program
+declaration order. An explicit [`ResourceLayout`][fatqat.ResourceLayout] must
+cover every site exactly once.
 
+## Address global controls { #model-and-controls }
 
-The `run()` method has the signature `(program, *, shots=1024, resource_layout=None, simulation_config=None, result_config=None)`. The
-optional layout must still cover every arrangement site exactly once; the
-default uses declaration order. Validation errors are raised
-directly from `run()` before a job is returned. A failure after execution
-starts is represented by a failed job, and `job.result()` raises
-[`BackendExecutionError`][fatqat.errors.BackendExecutionError].
+Both global channels act on every atom. Use `model.control.drive()` for a complex
+Rabi envelope and `model.control.detuning()` for a real detuning waveform. Time is
+in microseconds and both waveforms use `rad/us`. Add the
+[`PulseOperation`][fatqat.operations.PulseOperation] directly to the program.
 
-`simulation_config` accepts the shared pulse controls plus an Atom2-specific
-Hamiltonian cutoff:
+Place measurements after the pulse blocks. The two-level emulator runs
+unconditional operations. To use an ordinary gate, supply its pulse rule in
+`gate_implementation_map`.
 
-**Simulation configuration**
+Use [Pulse control](pulse-control/index.md) to specify the waveform and timing.
+For an example that compares drives at different atom separations, see [Emulate
+neutral atoms with laser pulses](../guide/neutral-atom-emulation.md).
 
-| Key | Type | Default | Effect and constraints |
-| --- | --- | --- | --- |
-| `seed` | `int` or `None`; not `bool` | `None` | Random seed for measurement, readout, and statevector trajectory sampling. Integers must be non-negative; `None` chooses a fresh seed. |
-| `schedule_mode` | `"ASAP"` or `"ALAP"` | `"ASAP"` | Place operations as early or as late as their dependencies allow. |
-| `interaction_cutoff` | finite nonnegative `Real` or `None`; not `bool` | `None` | For this run, retain interaction pairs at or below this distance in the arrangement's distance unit. `None` keeps all pairs; `0.0` disables pair interactions. |
+## Run on an atom arrangement { #run-configuration-and-results }
 
-`result_config` accepts only these keys:
+Each run starts with every atom in the ground level. Use
+[`run()`][fatqat.emulator.Atom2LevelEmulator.run] to schedule the program and
+request output. The per-run interaction cutoff lets you change which couplings the
+Hamiltonian includes.
 
-**Result configuration**
+### Interaction cutoff { #interaction-cutoff }
 
-| Key | Type | Default | Effect and constraints |
-| --- | --- | --- | --- |
-| `counts` | `bool` or `None` | `None` | `True` requests classical counts, `False` suppresses them, and `None` enables them when measurement exists. Counts require a positive integer `shots` value. |
-| `final_state` | `bool` or `None` | `None` | `True` requests the method-native state or operator, `False` suppresses it, and `None` enables deterministic unmeasured output. A stochastic final state requires an explicit request and `shots == 1`. |
+Set `execution_config={"interaction_cutoff": ...}` to keep only pairs at or below
+a distance in micrometres. `None` keeps the full interaction Hamiltonian and `0.0`
+disables pair interactions. On a rectangular grid with equal spacing, using that
+spacing as the cutoff keeps the horizontal and vertical nearest neighbors.
 
-Both configuration arguments must be a `dict` or `None`; unknown keys
-are rejected.
+### Lindblad noise { #lindblad-noise }
 
-Each run starts from the fixed product state `|g>` on every site. The
-constructor does not accept an `initial_state` argument.
+For continuous noise, register a background source for each site you want to
+affect. Rates are in inverse microseconds and relaxation times are in
+microseconds. See [Pulse emulator
+noise](noise/backend-support.md#noise-emulator-support) for the supported channel
+forms and readout noise.
 
-The constructor accepts the case-insensitive values `method="statevector"`
-(the default), `"density_matrix"`, or `"unitary"`. `"SV"` and `"DM"`
-are aliases.
-The read-only `backend.method` property and `result.metadata["method"]`
-use the canonical full name. A method selects the mathematical representation
-and its corresponding Result accessor, not an internal solver:
+## Read atom array results { #read-atom-array-results }
 
-**Final-state representations**
+With any [result method](emulators/index.md#choose-a-result), every site
+contributes two basis levels in the order `("g", "r")`. The state dimension is
+`2**N` for `N` sites. Use `metadata["state_axes"]` for the order of the sites in
+the returned state or operator.
 
-| Method | Result accessor | Shape for `N` sites | Interpretation |
-| --- | --- | --- | --- |
-| `"statevector"` | [`get_statevector`][fatqat.Result.get_statevector] | `(d**N,)` | A pure coherent state, or one sampled posterior/trajectory when the execution is stochastic. |
-| `"density_matrix"` | [`get_density_matrix`][fatqat.Result.get_density_matrix] | `(d**N, d**N)` | The exact ensemble state under supported Lindblad evolution. |
-| `"unitary"` | [`get_unitary`][fatqat.Result.get_unitary] | `(d**N, d**N)` | The complete coherent operator in the canonical terminal frame. |
-
-Here `d=2` for [`Atom2LevelEmulator`][fatqat.emulator.Atom2LevelEmulator]. Its
-results use FATQAT and NumPy types; the public API does not expose QuTiP
-objects or `superop`. Informational QuTiP solver names and options appear
-only in result `runtime_details`.
-
-Results follow arrangement order, with site 0 as the most-significant factor.
-State and unitary results may still use different documented terminal frames.
-
-Measurement and potentially active Lindblad noise make a retained final state
-stochastic. In those cases, the default request returns counts when the
-program contains measurement and otherwise returns metadata only. Request a
-single seeded final state explicitly with
-`result_config={"final_state": True}`, `shots=1`, and
-`simulation_config={"seed": ...}`. Select `method="density_matrix"` for
-an exact supported Lindblad ensemble.
-
-For unitary execution, construct the backend with `method="unitary"`, call
-`run()`, and retrieve the result with
-[`get_unitary`][fatqat.Result.get_unitary]. Unitary execution rejects
-measurement, reset, conditions, counts, and potentially active Lindblad
-evolution. There is no separate public propagator API.
-
-## Two-level atom emulator
-
-
-[`Atom2LevelEmulator`][fatqat.emulator.Atom2LevelEmulator] requires an
-`Atom2LevelModel` and an arrangement. Its global drive and detuning channels
-act on every site; see [PulseOperation](pulse-control/pulse-operation.md) for how to add a
-direct pulse block. A terminal measurement may follow the pulse program, and
-barriers are ignored. The built-in gate map is empty, so ordinary gates
-require a custom map. Reset, conditions, per-site controls, mid-circuit
-measurement, and pulses after measurement are not supported.
-
-### Model and controls
-
-
-The runtime model exposes basis order `("g", "r")`, the pulse time unit, and
-global control selectors, but it contains no geometry or calibration. Retain
-the decoded source document when application code needs persisted species
-data, state labels, signed `C6`, interaction-law metadata, parameter units, or
-channel bounds. Derive the local dimension as `len(model.basis_order)`.
-
-Create instances with
-[`from_document`][fatqat.emulator.Atom2LevelModel.from_document]; direct
-construction is not supported.
-
-The global drive accepts a complex [`SampledWaveform`][fatqat.emulator.SampledWaveform];
-its values encode amplitude and phase together. The global detuning accepts
-real samples. Both controls use `rad/us` and apply to every arrangement site.
-At runtime, read this unit from each selector's `coefficient_unit` property.
-
-### Interaction cutoff
-
-
-Set `interaction_cutoff` per run through `simulation_config`. The default
-`None` keeps every pair and preserves the complete `C6/R^6` Hamiltonian. A
-finite nonnegative cutoff keeps pairs whose Euclidean distance is at or below
-that value in `arrangement.distance_unit` (currently micrometres); `0.0`
-disables pair interactions. For a rectangular arrangement,
-`simulation_config={"interaction_cutoff": arrangement.spacing}` keeps only
-horizontal and vertical nearest pairs. This is a numerical Hamiltonian
-truncation, not a physical blockade radius. One emulator can therefore be
-reused to compare several truncations without rebuilding its model or
-arrangement.
-
-### Lindblad noise
-
-
-The built-in forms are listed under
-[Pulse emulators](noise/backend-support.md#noise-emulator-support). Each
-background registration names one site; enumerate sites explicitly to apply
-the same noise at several sites. Rates use inverse microseconds and relaxation
-times use microseconds. Finite-probability (`p`) forms are not converted into
-rates from the pulse duration.
-Binary [`ReadoutConfusion`][fatqat.noise.ReadoutConfusion] is a classical report channel
-applied only to the reported digit after physical collapse, not a Lindblad
-operator.
-
-The emulator provides built-in qubit amplitude damping, explicit transition
-relaxation, phase damping, qubit thermal relaxation, and depolarizing noise.
-These forms accept background declarations only; operation-scoped continuous
-noise is unsupported.
-
-With `method="statevector"`, resolved Lindblad noise that can act during a
-nonzero-duration block uses seeded trajectories. Because the atom emulator
-accepts background declarations only, a declaration is conservatively
-considered active whenever a nonzero-duration block exists. Zero-rate
-declarations are still considered active. Use `method="density_matrix"` for
-the exact ensemble. A zero-duration measured program samples the initial
-state without time evolution.
-
-See [Pulse control](pulse-control/index.md) for direct pulse authoring. For the
-complete two-level workflow, see
-[Choose and run a neutral-atom workflow](../guide/neutral-atom-emulation.md).
-
-## API
+## API reference { #api }
 
 
 ::: fatqat.emulator.AtomArrangement
     options:
       members:
+        - "from_coordinates"
         - "chain"
         - "rectangular"
+        - "combine"
+        - "group"
+        - "label"
+        - "groups"
+        - "row_groups"
+        - "column_groups"
         - "rows"
         - "cols"
         - "spacing"
         - "coordinates"
+        - "spatial_dimension"
         - "num_sites"
         - "distance_unit"
       inherited_members: true

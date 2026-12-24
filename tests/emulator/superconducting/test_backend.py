@@ -161,7 +161,7 @@ def test_confused_reported_value_drives_later_guarded_pulse(make_backend):
     ).result()
 
     assert result.get_counts() == {"1": 1}
-    density = Qobj(result.get_density_matrix(), dims=[[3, 3], [3, 3]])
+    density = Qobj(result.get_density_matrix().full(), dims=[[3, 3], [3, 3]])
     assert density.ptrace(1).diag()[1].real > 0.8
     assert np.allclose(density.ptrace(0).full(), ket2dm(basis(3, 0)).full())
 
@@ -173,10 +173,10 @@ def test_seeded_dynamic_replay_is_reproducible(make_backend):
     program.measure(0, 0)
     config = {"counts": True, "final_state": False}
     first = backend.run(
-        program, shots=40, simulation_config={"seed": 19}, result_config=config
+        program, shots=40, execution_config={"seed": 19}, result_config=config
     ).result()
     second = backend.run(
-        program, shots=40, simulation_config={"seed": 19}, result_config=config
+        program, shots=40, execution_config={"seed": 19}, result_config=config
     ).result()
     assert first.get_counts_as_tuples() == second.get_counts_as_tuples()
 
@@ -198,7 +198,7 @@ def test_seeded_noisy_trajectory_continues_across_measurement_regions(model):
     program.add(ops.RX(pi), 1, condition=(0, 1))
     kwargs = {
         "shots": 1,
-        "simulation_config": {"seed": 71},
+        "execution_config": {"seed": 71},
         "result_config": {"counts": True, "final_state": True},
     }
 
@@ -206,8 +206,10 @@ def test_seeded_noisy_trajectory_continues_across_measurement_regions(model):
     second = backend.run(program, **kwargs).result()
 
     assert first.get_counts() == second.get_counts() == {"1": 1}
-    assert first.get_statevector() == pytest.approx(second.get_statevector())
-    probabilities = np.abs(first.get_statevector()) ** 2
+    assert first.get_statevector().full().ravel() == pytest.approx(
+        second.get_statevector().full().ravel()
+    )
+    probabilities = np.abs(first.get_statevector().full().ravel()) ** 2
     q0_occupied = sum(
         probability
         for index, probability in enumerate(probabilities)
@@ -232,6 +234,7 @@ def test_real_boundary_preserves_frame_ledger_for_later_drive(make_backend):
         )
         .result()
         .get_density_matrix()
+        .full()
     )
 
     continuous = fq.Program(2)
@@ -244,8 +247,29 @@ def test_real_boundary_preserves_frame_ledger_for_later_drive(make_backend):
         )
         .result()
         .get_density_matrix()
+        .full()
     )
     assert np.allclose(boundary_state, continuous_state, atol=2e-7)
+
+
+def test_views_and_broadcast_match_the_loop_over_single_gates(make_backend):
+    backend = make_backend()
+    qubits = fq.QuantumRegister(2, name="q")
+    grouped = fq.Program([qubits])
+    grouped.add(ops.RZ(0.3), qubits[[0, 1]])
+    grouped.add(fq.broadcast(ops.RX, [0.7, 0.2]), qubits[[1, 0]])
+    loop = fq.Program([qubits])
+    loop.add(ops.RZ(0.3), qubits[0])
+    loop.add(ops.RZ(0.3), qubits[1])
+    loop.add(ops.RX(0.7), qubits[1])
+    loop.add(ops.RX(0.2), qubits[0])
+
+    def state(program):
+        config = {"counts": False, "final_state": True}
+        result = backend.run(program, result_config=config).result()
+        return result.get_density_matrix().full()
+
+    assert np.allclose(state(grouped), state(loop), atol=1e-12)
 
 
 def test_reset_and_both_guarded_boundary_outcomes_preserve_later_frame_use(
@@ -262,6 +286,7 @@ def test_reset_and_both_guarded_boundary_outcomes_preserve_later_frame_use(
             )
             .result()
             .get_density_matrix()
+            .full()
         )
         return Qobj(density, dims=[[3, 3], [3, 3]]).ptrace(0).full()
 
@@ -297,6 +322,7 @@ def test_both_guarded_pulse_outcomes_flush_before_later_frame_aware_drive(make_b
             )
             .result()
             .get_density_matrix()
+            .full()
         )
         return Qobj(density, dims=[[3, 3], [3, 3]]).ptrace(0).full()
 
@@ -431,6 +457,27 @@ def test_custom_cz_rule_executes_end_to_end_and_yields_a_valid_physical_state(
     result = backend.run(
         program, result_config={"counts": False, "final_state": True}
     ).result()
-    density = result.get_density_matrix()
+    density = result.get_density_matrix().full()
     assert np.isclose(np.trace(density).real, 1.0, atol=1e-6)
     assert np.allclose(density, density.conj().T, atol=1e-9)
+
+
+def test_statevector_entangled_reset_replays_per_shot(model):
+    backend = TransmonEmulator(model, method="statevector")
+    program = fq.Program(2, 1)
+    program.add(ops.RY(pi / 2), 0)
+    program.add(ops.RY(pi / 2), 1)
+    program.add(ops.CZ, (0, 1))
+    program.add(ops.Reset, 0)
+    program.add(ops.RY(-pi / 2), 1)
+    program.measure(1, 0)
+
+    counts = (
+        backend.run(program, shots=16, execution_config={"seed": 7})
+        .result()
+        .get_counts()
+    )
+
+    assert sum(counts.values()) == 16
+    assert counts.get("0", 0) > 0
+    assert counts.get("1", 0) > 0

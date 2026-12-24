@@ -190,6 +190,35 @@ def test_num_subsystems_is_the_only_public_operation_width_name():
     assert not hasattr(ops.X, "num_targets")
 
 
+def test_operation_without_name_is_named_after_its_class():
+    class Shuttle(Operation):
+        num_subsystems = 1
+
+    class Express(Shuttle):
+        pass
+
+    class Hold(ops.CustomOperation):
+        num_subsystems = 0
+
+    assert Shuttle().name == "Shuttle"
+    assert Express().name == "Express"
+    assert Hold().name == "Hold"
+
+
+def test_subclass_of_named_operation_keeps_its_name():
+    class Labelled(Operation):
+        name = "Label"
+
+    class Child(Labelled):
+        pass
+
+    class Hadamard(type(ops.H)):
+        pass
+
+    assert Child().name == "Label"
+    assert Hadamard().name == "H"
+
+
 @pytest.mark.parametrize("retired_name", ["num_targets", "_num_subsystems"])
 def test_custom_operation_rejects_retired_width_declarations(retired_name):
     with pytest.raises(TypeError, match="num_subsystems"):
@@ -217,6 +246,8 @@ class TestAngleValidationAtConstruction:
         ops.RX(fq.Parameter("t"))
         ops.U(0.1, 0.2, 0.3)
         ops.SubspaceRY(0.4, (0, 1))
+        ops.PhaseShifter(fq.Parameter("p"))
+        ops.BeamSplitter(0.2, fq.Parameter("p"))
 
     @pytest.mark.parametrize("bad", [True, "a", 1 + 2j, None, [0.1]])
     def test_invalid_angle_types_rejected(self, bad):
@@ -228,6 +259,10 @@ class TestAngleValidationAtConstruction:
             ops.CPhase(bad)
         with pytest.raises(TypeError, match="must be a real number"):
             ops.SubspaceRZ(bad, (0, 1))
+        with pytest.raises(TypeError, match="must be a real number"):
+            ops.PhaseShifter(bad)
+        with pytest.raises(TypeError, match="must be a real number"):
+            ops.BeamSplitter(0.1, bad)
 
     def test_whole_parameter_vector_rejected(self):
         import fatqat as fq

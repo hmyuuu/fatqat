@@ -4,13 +4,23 @@ title: "Visualization"
 
 # Visualize programs and results
 
-FATQAT provides drawing methods on the object that owns the data. A [`Program`][fatqat.Program] draws its circuit or derives a logical interaction summary, while a [`Result`][fatqat.Result] draws the measurement outcomes from one run.
+Visualization helps you check a program and understand its results. A circuit
+diagram makes the gate order, measurement positions, and classical conditions
+easier to follow. Plotting measurement outcomes shows which results are more
+common and how their frequencies differ. For longer programs, an interaction
+graph also helps you see which logical qubits often take part in operations
+together.
+
+FatQat provides drawing methods for these tasks: use a
+[`Program`][fatqat.Program] to draw circuits and logical interactions, and a
+[`Result`][fatqat.Result] to plot the measurement outcomes from one run.
 
 ## Draw a circuit
 
 Use [`Program.draw`][fatqat.Program.draw] for a circuit diagram:
 
 ```python
+# guide-test: skip
 figure = program.draw()
 text = program.draw(renderer="text")
 ```
@@ -45,6 +55,7 @@ The same composition pattern works for the FATQAT-owned Matplotlib visualization
 First derive the program's logical interaction summary, then draw it:
 
 ```python
+# guide-test: skip
 interaction_frequency = program.interaction_frequency()
 figure = interaction_frequency.draw()
 ```
@@ -84,12 +95,15 @@ Each node represents one logical quantum slot. An edge connects two slots used b
 A result containing counts can draw raw counts or relative frequencies:
 
 ```python
+# guide-test: skip
 figure = result.draw()
 figure = result.draw(stat="frequencies")
 figure = result.draw(number_to_keep=20, sort="count")
 ```
 
-`number_to_keep` retains the most frequent outcomes and combines the remainder into an `other` bar. See [Result](../api/result.md#draw-counts) for the complete option reference.
+`number_to_keep` keeps the most frequent outcomes and groups the rest into an
+`other` bar. All plot options are listed under
+[`Result.draw()`][fatqat.Result.draw].
 
 ![Bell-state measurement frequencies with bars for the zero-zero and one-one outcomes.](../assets/generated/guide/visualization-counts.png)
 
@@ -106,8 +120,8 @@ figure = result.draw(number_to_keep=20, sort="count")
     program.measure_all()
 
     result = (
-        fq.simulator.Simulator(runtime="numpy")
-        .run(program, shots=1000, simulation_config={"seed": 7})
+        fq.simulator.Simulator()
+        .run(program, shots=1000, execution_config={"seed": 7})
         .result()
     )
 
@@ -127,6 +141,7 @@ A final NA compilation retains its physical `ZonedPlan` in `.output`. Animate
 that plan with the same architecture used for compilation:
 
 ```python
+# guide-test: skip
 animation = fq.compiler.create_na_animation(na_compiled.output, architecture)
 fq.compiler.save_na_animation(animation, "na-schedule.mp4")
 ```
@@ -141,6 +156,7 @@ produce `na_compiled` and load `architecture`.
 Pass `ax=` to draw into an existing Matplotlib axis:
 
 ```python
+# guide-test: skip
 import matplotlib.pyplot as plt
 
 figure, axis = plt.subplots()
@@ -153,5 +169,6 @@ remain in effect, so plots still compose with an application's own theme. A
 returned figure can be saved with ordinary Matplotlib APIs:
 
 ```python
+# guide-test: skip
 figure.savefig("interactions.png", dpi=200, bbox_inches="tight")
 ```

@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 
 from .errors import BackendValidationError, ResultFieldUnavailableError
+
+if TYPE_CHECKING:
+    from qutip import Qobj
+
+    from .simulator import ClassicalState
 
 
 @dataclass(frozen=True)
@@ -34,7 +39,7 @@ class _ResultConfig:
 
 
 def _decode_engine_indices_to_clbit_rows(
-    indices: Iterable[int],
+    indices: np.ndarray,
     measurements: Sequence[tuple[int, int]],
     system_dims: Sequence[int],
     n_clbits: int,
@@ -48,7 +53,7 @@ def _decode_engine_indices_to_clbit_rows(
     replace earlier ones; unwritten clbits stay 0.
 
     Args:
-        indices: Sampled flat basis-state indices.
+        indices: One-dimensional array of sampled flat basis-state indices.
         measurements: ``(engine_index, clbit_index)`` pairs in program order.
         system_dims: Dimensions in private engine subsystem-index order.
         n_clbits: Number of classical bits in the result key.
@@ -56,7 +61,7 @@ def _decode_engine_indices_to_clbit_rows(
     Returns:
         One row per shot, with clbit 0 in column 0.
     """
-    index_array = np.asarray(list(indices), dtype=int)
+    index_array = np.asarray(indices, dtype=int)
     rows = np.zeros((len(index_array), n_clbits), dtype=int)
     if len(index_array) == 0:
         return rows
@@ -69,8 +74,13 @@ def _decode_engine_indices_to_clbit_rows(
 
 def reduce_to_counts(
     rows: Iterable[Sequence[int]] | np.ndarray,
+    row_counts: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Reduce per-shot clbit rows to distinct rows and counts."""
+    """Reduce clbit rows to distinct rows and counts.
+
+    ``row_counts`` gives the number of shots each row stands for; by default
+    every row is one shot.
+    """
     row_array = np.asarray(rows, dtype=int)
     if row_array.ndim == 1:
         row_array = (
@@ -80,7 +90,19 @@ def reduce_to_counts(
         )
     if row_array.shape[0] == 0:
         return row_array, np.zeros(0, dtype=int)
-    return np.unique(row_array, axis=0, return_counts=True)
+    # Row-wise `np.unique` compares rows field by field. Viewing each row of
+    # one-byte digits as a single byte string gives the same lexicographic
+    # order while sorting a flat array. Keys come from the original rows.
+    if row_array.size == 0 or row_array.min() < 0 or row_array.max() > 255:
+        _keys, first, inverse = np.unique(
+            row_array, axis=0, return_index=True, return_inverse=True
+        )
+    else:
+        digits = np.ascontiguousarray(row_array, dtype=np.uint8)
+        keys = digits.view(np.dtype((np.void, digits.shape[1]))).ravel()
+        _keys, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
+    counts = np.bincount(inverse.ravel(), weights=row_counts, minlength=len(first))
+    return row_array[first], counts.astype(int)
 
 
 def counts_dict_from_arrays(
@@ -89,8 +111,8 @@ def counts_dict_from_arrays(
 ) -> dict[tuple[int, ...], int]:
     """Package engine count arrays into the public tuple-keyed dict shape."""
     return {
-        tuple(int(k) for k in row): int(count)
-        for row, count in zip(outcome_keys, outcome_counts)
+        tuple(row): count
+        for row, count in zip(outcome_keys.tolist(), outcome_counts.tolist())
     }
 
 
@@ -127,26 +149,39 @@ def format_count_key(key: tuple[int, ...], classical_dims: Sequence[int]) -> str
 class Result:
     """Expose the data produced by one backend or estimator run.
 
-    ``available_data`` is the immutable set of fields produced by this run.
-    An unavailable accessor raises ``ResultFieldUnavailableError`` instead of
-    returning ``None``. ``metadata`` is a mutable dictionary whose keys and
-    values depend on the producer.
+    Check ``available_data`` before reading an optional field. Its accessor
+    raises ``ResultFieldUnavailableError`` if the field is absent. Accessors
+    generally return stored objects. ``get_counts()`` returns a new dictionary.
 
-    Treat values returned by accessors as read-only. ``get_counts`` is the
-    exception: it returns a new dictionary of formatted string keys.
+    Attributes:
+        available_data: Immutable set of the available field names.
+        metadata: Mutable dictionary of run information. Direct simulator and
+            emulator results record the normalized ``execution_config`` and
+            ``result_config``. The deprecated ``simulation_config`` key holds a
+            copy of ``execution_config`` until its removal before FatQat 0.1.0.
+            For states and operators, ``state_axes`` lists physical subsystems
+            from most to least significant, with their ``device_operand`` and
+            program ``register_ref`` (or ``None`` for an unused physical
+            subsystem). Pulse results can report QuTiP ``solver`` and
+            ``solver_options`` in ``runtime_details``. Multiple solver names
+            are returned as a tuple. When present, ``max_step`` is the
+            integration cap, half the shortest interval between consecutive
+            control samples in the model's time unit.
     """
 
     def __init__(
         self,
         counts: dict[tuple[int, ...], int] | None = None,
-        statevector: np.ndarray | None = None,
+        statevector: np.ndarray | Qobj | None = None,
         available: frozenset[str] = frozenset(),
         metadata: Mapping[str, Any] | None = None,
         classical_dims: Sequence[int] = (),
-        density_matrix: np.ndarray | None = None,
-        unitary: np.ndarray | None = None,
+        density_matrix: np.ndarray | Qobj | None = None,
+        unitary: np.ndarray | Qobj | None = None,
         superop: np.ndarray | None = None,
         data: Mapping[str, Any] | None = None,
+        classical_state: ClassicalState | None = None,
+        fixed_photon_state: np.ndarray | None = None,
     ) -> None:
         """Create a result from produced fields.
 
@@ -168,21 +203,25 @@ class Result:
             data: Additional named fields. These names are added to
                 ``available_data`` automatically and are read with
                 ``get_data`` or a dedicated accessor.
+            classical_state: Final classical state of one shot, if produced.
+            fixed_photon_state: Fixed-photon amplitudes, if produced.
 
         Raises:
             BackendValidationError: If ``data`` uses ``"counts"``,
-                ``"final_state"``, ``"statevector"``, ``"density_matrix"``,
-                ``"unitary"``, or ``"superop"``, which are reserved for core
-                fields.
+                ``"final_state"``, ``"classical_state"``, ``"statevector"``,
+                ``"density_matrix"``, ``"unitary"``, ``"superop"``, or
+                ``"fixed_photon_state"``, which are reserved for core fields.
         """
         self._data = dict(data) if data is not None else {}
         reserved = {
             "counts",
             "final_state",
+            "classical_state",
             "statevector",
             "density_matrix",
             "unitary",
             "superop",
+            "fixed_photon_state",
         }
         collisions = reserved & self._data.keys()
         if collisions:
@@ -195,6 +234,8 @@ class Result:
         self._density_matrix = density_matrix
         self._unitary = unitary
         self._superop = superop
+        self._fixed_photon_state = fixed_photon_state
+        self._classical_state = classical_state
         self.available_data = frozenset(available) | frozenset(self._data)
         self.metadata = dict(metadata) if metadata is not None else {}
         self._classical_dims = tuple(classical_dims)
@@ -239,9 +280,9 @@ class Result:
     def get_standard_error(self) -> Any:
         """Return estimator standard errors.
 
-        The shape matches ``get_expectation``. An exact run with ``shots=0``
-        reports zero. For a sampled run, this is the statistical standard
-        error reported by the estimator, not a sample standard deviation.
+        The shape matches ``get_expectation()``. Exact runs report zero.
+        A sampled value reports the standard error of the estimate. It is
+        ``nan`` if a nonconstant term was sampled only once.
 
         Raises:
             ResultFieldUnavailableError: If this result did not come from an
@@ -289,7 +330,8 @@ class Result:
         """Return counts keyed by ascending flat classical-slot index.
 
         Returns:
-            A dictionary whose tuple position 0 is classical slot 0.
+            The stored dictionary, where tuple position 0 is classical
+            index 0. Copy it before editing if you need the original counts.
 
         Raises:
             ResultFieldUnavailableError: If counts were not produced.
@@ -316,7 +358,8 @@ class Result:
 
         Args:
             view: Result view to draw. Must be ``"counts"``.
-            stat: Plot raw ``"counts"`` or relative ``"frequencies"``.
+            stat: ``"counts"`` (default) shows raw counts.
+                ``"frequencies"`` divides each count by the total shot count.
             number_to_keep: Keep the most frequent outcomes and combine the
                 remainder into an ``"other"`` bar. ``None`` keeps all outcomes.
             sort: Display outcomes by ``"key"`` or descending ``"count"``.
@@ -347,16 +390,18 @@ class Result:
             figsize=figsize,
         )
 
-    def get_statevector(self) -> np.ndarray:
+    def get_statevector(self) -> np.ndarray | Qobj:
         """Return the produced statevector.
 
-        Built-in backends return a length-``D`` array, where ``D`` is the
-        product of subsystem dimensions. Basis indices and
+        Simulator backends return a length-``D`` array, where ``D`` is the
+        product of subsystem dimensions. Pulse emulators return a QuTiP ket
+        ``Qobj`` of shape ``(D, 1)`` whose ``dims`` list the subsystem
+        dimensions; use ``.full().ravel()`` for a flat array. Basis indices and
         ``metadata["state_axes"]`` use public most-significant-first subsystem
         order.
 
         Returns:
-            The statevector array.
+            The statevector array, or a ket ``Qobj`` for pulse emulators.
 
         Raises:
             ResultFieldUnavailableError: If a statevector was not produced.
@@ -368,16 +413,18 @@ class Result:
             )
         return self._statevector
 
-    def get_density_matrix(self) -> np.ndarray:
+    def get_density_matrix(self) -> np.ndarray | Qobj:
         """Return the produced density matrix.
 
-        Built-in backends return a ``(D, D)`` array, where ``D`` is the product
-        of subsystem dimensions. Both matrix axes and
-        ``metadata["state_axes"]`` use public most-significant-first subsystem
-        order.
+        Simulator backends return a ``(D, D)`` array, where ``D`` is the
+        product of subsystem dimensions. Pulse emulators return a QuTiP
+        operator ``Qobj`` of the same shape; use ``.full()`` for an array. Both
+        matrix axes and ``metadata["state_axes"]`` use public
+        most-significant-first subsystem order.
 
         Returns:
-            The density-matrix array.
+            The density-matrix array, or an operator ``Qobj`` for pulse
+            emulators.
 
         Raises:
             ResultFieldUnavailableError: If a density matrix was not produced.
@@ -389,18 +436,18 @@ class Result:
             )
         return self._density_matrix
 
-    def get_unitary(self) -> np.ndarray:
+    def get_unitary(self) -> np.ndarray | Qobj:
         """Return the program's unitary matrix.
 
         Rows and columns use the same public most-significant-first basis as
         returned statevectors.
 
         Returns:
-            A ``(D, D)`` array, where ``D`` is the product of the subsystem
-            dimensions. Column ``j`` is the state the program prepares from
-            basis state ``|j>``. Column 0 matches a default-state statevector
-            run only when that backend uses the same terminal-frame convention
-            for states and operators.
+            A ``(D, D)`` array, or an operator ``Qobj`` for pulse emulators,
+            where ``D`` is the product of the subsystem dimensions. Column
+            ``j`` is the state prepared from basis state ``|j>``. To compare
+            column 0 with a statevector from a pulse emulator, use the
+            backend's frame convention for each output.
 
         Raises:
             ResultFieldUnavailableError: If a unitary was not produced.
@@ -429,3 +476,63 @@ class Result:
         if "superop" not in self.available_data:
             raise ResultFieldUnavailableError("superop not available in this result")
         return self._superop
+
+    def get_fixed_photon_state(self) -> np.ndarray:
+        """Return the produced fixed-photon state.
+
+        A fixed-photon state is not a product of subsystem spaces: it holds
+        one amplitude for each occupation with the run's total photon number,
+        ``metadata["num_photons"]``. Rows list the occupations, in
+        ``metadata["state_axes"]`` order, lexicographically: the statevector
+        basis order, so the amplitudes equal a statevector's entries for those
+        occupations. `fatqat.simulator.fixed_photon_index` and
+        `fatqat.simulator.fixed_photon_occupation` convert between rows and
+        occupations.
+
+        Returns:
+            A length-``D`` array, where ``D`` is the number of occupations.
+
+        Raises:
+            ResultFieldUnavailableError: If a fixed-photon state was not
+                produced.
+        """
+        if "fixed_photon_state" not in self.available_data:
+            raise ResultFieldUnavailableError(
+                "fixed_photon_state not available in this result"
+            )
+        return self._fixed_photon_state
+
+    def get_classical_state(self) -> ClassicalState:
+        """Return the classical state at the end of the run.
+
+        Simulators produce it when ``result_config`` requests
+        ``"final_classical_state"``. It holds one shot's register digits in
+        ``clbits`` and its site occupancy in ``occupied``, where ``None``
+        means every site is occupied.
+
+        Returns:
+            A ``fatqat.simulator.ClassicalState``.
+
+        Raises:
+            ResultFieldUnavailableError: If a final classical state was not
+                produced.
+
+        Examples:
+            >>> import fatqat as fq
+            >>> import fatqat.operations as ops
+            >>> program = fq.Program(1, 1)
+            >>> program.add(ops.X, 0)
+            >>> program.measure(0, 0)
+            >>> result = fq.simulator.Simulator("SV").run(
+            ...     program,
+            ...     shots=1,
+            ...     result_config={"final_classical_state": True},
+            ... ).result()
+            >>> result.get_classical_state().clbits
+            [1]
+        """
+        if "classical_state" not in self.available_data:
+            raise ResultFieldUnavailableError(
+                "classical_state not available in this result"
+            )
+        return self._classical_state

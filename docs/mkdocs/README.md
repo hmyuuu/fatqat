@@ -63,7 +63,8 @@ Add new guide and API pages to `nav` in the repository-root `mkdocs.yml`.
 Tutorial pages are discovered automatically and do not need navigation entries.
 
 Follow the writing and public-API standards in
-[`CONTRIBUTING.md`](../../CONTRIBUTING.md#writing-style-and-api-documentation).
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md#writing-style-and-api-documentation)
+and [Writing documentation](en/development/writing-documentation.md).
 Prefer native Material components such as grids, cards, figures, disclosures,
 and content tabs when they make substantive content easier to navigate.
 
@@ -129,7 +130,7 @@ python -m pip install jupytext
 jupytext --to md --output converted.md source.ipynb
 
 # Markdown to a temporary notebook
-jupytext --to ipynb --output preview.ipynb docs/mkdocs/tutorial-sources/en/algorithms/my-tutorial.md
+jupytext --to ipynb --output preview.ipynb docs/mkdocs/tutorial-sources/en/quantum-simulation/my-tutorial.md
 ```
 
 Use Jupytext's plain `md` format, not `md:myst`. Notebook outputs are not kept

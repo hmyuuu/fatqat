@@ -1,5 +1,22 @@
 # Compile and run a logical circuit
 
+!!! warning "Compiler under development"
+
+    The compiler module is under active development. Its interfaces and
+    supported behavior may change between releases. Pin an exact FatQat
+    version when reproducibility matters.
+
+A logical circuit describes which gates to apply to which qubits. To run it
+on a device model, the gates also need to fit the device's instruction set
+and layout. A superconducting device may use `CZ` as its native two-qubit
+gate, for example, and allow it only between directly connected qubits.
+The compiler translates the gates, assigns logical qubits to physical
+positions, and adds routing operations when needed.
+
+You can simulate a logical circuit directly to check your algorithm.
+Compile it when you want to see how it runs under the constraints of a
+particular device, or to compare the same circuit on different devices.
+
 FatQat can prepare the same logical circuit for a superconducting simulator or
 a neutral-atom simulator. The normal workflow has three steps:
 
@@ -28,31 +45,57 @@ more than one target.
 
 ## Run on a superconducting profile
 
-Create an [`SCQubitSimulator`][fatqat.simulator.SCQubitSimulator] with the
+Describe the device with an [`SCTarget`][fatqat.compiler.SCTarget]: the
 number of physical qubits and their allowed two-qubit connections. The
 compiler maps the logical qubits to this topology and adds routing operations
 where they are needed.
 
 ```python
+target = fq.compiler.SCTarget(num_qubits=3, couplings=((0, 1), (1, 2)))
+sc_compiled = fq.compiler.compile_to_sc(circuit, target, seed=7)
+```
+
+This target describes three sites in a chain: `0–1–2`. A `CZ` can run
+directly between sites `0` and `1` or between `1` and `2`. There is no
+direct connection between `0` and `2`, so the compiler must use the
+available connections when it maps and routes the circuit.
+
+You can choose how to simulate the circuit after compiling it. Create an
+[`SCQubitSimulator`][fatqat.simulator.SCQubitSimulator] with the sites and
+connections the compiled circuit uses, then choose its runtime, method,
+and noise settings for the run.
+
+```python
 sc_backend = fq.simulator.SCQubitSimulator(
     num_qubits=3,
-    couplings=((0, 1), (1, 2)),
-    runtime="numpy",
+    couplings=target.couplings,
 )
-
-sc_compiled = fq.compiler.compile_to_sc(circuit, sc_backend, seed=7)
 result = sc_backend.run(
     sc_compiled,
     shots=100,
-    simulation_config={"seed": 7},
+    execution_config={"seed": 7},
 ).result()
 
 counts = result.get_counts()
 ```
 
+A simulator with more qubits or additional connections can run the same
+result. If compilation succeeds but the simulator rejects the result, first
+check that it provides the sites and connections used by the compiled circuit.
+
 `couplings` can describe any valid graph; the topology does not need to be a
 grid. The current public SC profile uses X, SX, RZ, and CZ as its native gate
-set.
+set. Toffoli (`CCX`) gates are decomposed into one- and two-qubit gates before
+routing.
+
+If you already have a simulator, call
+[`get_compiler_target()`][fatqat.simulator.SCQubitSimulator.get_compiler_target]
+to reuse its sites and connections. Pass the simulator itself when you want
+its implementation map to constrain routing and the emitted gates:
+
+```python
+sc_compiled = fq.compiler.compile_to_sc(circuit, sc_backend, seed=7)
+```
 
 ## Run on a neutral-atom architecture
 
@@ -65,7 +108,7 @@ from fatqat.compiler.algorithms import load_architecture
 architecture = load_architecture("default")
 na_compiled = fq.compiler.compile_to_na(circuit, architecture)
 
-na_backend = fq.simulator.AtomArraySimulator(runtime="numpy")
+na_backend = fq.simulator.AtomArraySimulator()
 result = na_backend.run(na_compiled, shots=100).result()
 counts = result.get_counts()
 ```
@@ -89,7 +132,7 @@ cx q[0], q[1];
 c = measure q;
 """
 
-sc_compiled = fq.compiler.compile_qasm_to_sc(qasm_source, sc_backend)
+sc_compiled = fq.compiler.compile_qasm_to_sc(qasm_source, target)
 sc_result = sc_backend.run(sc_compiled).result()
 
 na_compiled = fq.compiler.compile_qasm_to_na(qasm_source, architecture)
@@ -121,6 +164,7 @@ than a simulator-ready result.
 For a neutral-atom compilation, you can animate the resulting schedule:
 
 ```python
+# guide-test: skip
 animation = fq.compiler.create_na_animation(na_compiled.output, architecture)
 fq.compiler.save_na_animation(animation, "na-schedule.mp4")
 ```
@@ -140,7 +184,7 @@ template = fq.LogicalProgram(1)
 template.add(fq.operations.RX(theta), 0)
 
 circuit = template.assign_parameters({theta: 0.25})
-compiled = fq.compiler.compile_to_sc(circuit, sc_backend)
+compiled = fq.compiler.compile_to_sc(circuit, target)
 ```
 
 `assign_parameters()` returns a new `LogicalProgram`; the template remains

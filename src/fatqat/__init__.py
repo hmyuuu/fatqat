@@ -12,6 +12,8 @@ from . import noise
 from . import operations
 from . import simulator
 from . import visualization
+from ._broadcast import Broadcast, broadcast
+from .backend import Backend
 from .estimator import Estimator
 from .execution import ExecutableProgram
 from .job import Job
@@ -23,7 +25,9 @@ from .parameters import Parameter, ParameterVector
 from .program import Program
 from .registers import (
     ClassicalRegister,
+    CountRegister,
     GridRegister,
+    ModeRegister,
     QuantumRegister,
     Register,
     RegisterRef,
@@ -32,7 +36,7 @@ from .registers import (
 from .resource_layout import DeviceOperand, ResourceLayout
 from .result import Result
 
-__version__ = "0.1.0a1"
+__version__ = "0.1.0a4.dev0"
 
 
 def __getattr__(name: str):
@@ -56,17 +60,22 @@ __all__ = [
     "visualization",
     "errors",
     "noise",
+    "Backend",
     "Estimator",
     "ExecutableProgram",
     "NoiseModel",
     "Observable",
     "Program",
+    "Broadcast",
+    "broadcast",
     "Measurement",
     "Parameter",
     "ParameterVector",
     "Register",
     "QuantumRegister",
     "ClassicalRegister",
+    "ModeRegister",
+    "CountRegister",
     "RegisterRef",
     "GridRegister",
     "RegisterView",
